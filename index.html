@@ -33,14 +33,17 @@
     <div id="app">
         <div class="container">
             <div class="header">
-                <div style="display:flex;align-items:center">
-                    <div class="title">{{ club_name }} | {{ season }}</div>
-                    <div class="user-tag" v-if="nickname">
-                        <div class="avatar">{{ nickname[0] }}</div>
-                        <span>{{ nickname }} <span v-if="isAdmin" class="admin-tag">管理员</span></span>
-                        <el-button size="small" text @click="logout">切换</el-button>
-                    </div>
+                <div style="display:flex;align-items:center;gap:15px">
+                <div class="title">{{ club_name }}</div>
+                <el-select v-model="currentSeason" style="width:130px" size="small" @change="handleSeasonChange">
+                    <el-option v-for="s in seasonList" :key="s" :label="s" :value="s"></el-option>
+                </el-select>
+                <div class="user-tag" v-if="nickname">
+                    <div class="avatar">{{ nickname[0] }}</div>
+                    <span>{{ nickname }} <span v-if="isAdmin" class="admin-tag">管理员</span></span>
+                    <el-button size="small" text @click="logout">切换</el-button>
                 </div>
+            </div>
                 <div style="display:flex;gap:10px;align-items:center">
                     <div class="sync-badge" :class="isOnline?'':'offline'">
                         <span class="dot"></span> {{ isOnline?'实时同步中':'离线' }}
@@ -66,7 +69,7 @@
             </div>
 
             <el-table :data="viewList" stripe border size="small" v-loading="loading" style="width:100%">
-                <el-table-column prop="date" label="日期" width="100" sortable></el-table-column>
+                <el-table-column prop="date" label="日期" width="100" sortable :sort-method="sortDateMethod"></el-table-column>
                 <el-table-column prop="detail" label="消费明细" min-width="150" show-overflow-tooltip></el-table-column>
                 <el-table-column prop="income" label="收入" width="80" align="right"><template #default="{row}"><span class="green">{{ row.income||'' }}</span></template></el-table-column>
                 <el-table-column prop="guest_income" label="散客" width="80" align="right"><template #default="{row}"><span class="green">{{ row.guest_income||'' }}</span></template></el-table-column>
@@ -115,8 +118,18 @@
         <el-dialog v-model="showSettings" title="球队设置" width="360px">
             <el-form label-width="80px">
                 <el-form-item label="球队名"><el-input v-model="club_name"></el-input></el-form-item>
-                <el-form-item label="赛季"><el-input v-model="season"></el-input></el-form-item>
+                <el-form-item label="当前赛季">
+                    <el-select v-model="currentSeason" style="width:100%">
+                        <el-option v-for="s in seasonList" :key="s" :label="s" :value="s"></el-option>
+                    </el-select>
+                </el-form-item>
                 <el-form-item label="期初余额"><el-input-number v-model="initial_balance" :precision="2" style="width:100%"></el-input-number></el-form-item>
+                <el-divider content-position="left">赛季管理</el-divider>
+                <div style="display:flex;gap:8px">
+                    <el-input v-model="newSeasonName" placeholder="输入新赛季名称(如:26~27赛季)"></el-input>
+                    <el-button type="primary" @click="addSeason">添加</el-button>
+                </div>
+                <el-tag v-for="s in seasonList" :key="s" closable @close="removeSeason(s)" style="margin-top:8px;margin-right:5px">{{ s }}</el-tag>
             </el-form>
             <template #footer><el-button type="primary" @click="saveSettings">保存</el-button></template>
         </el-dialog>
@@ -141,7 +154,19 @@
                 const logging = ref(false);
                 
                 const club_name = ref('Crazy Boy足球俱乐部');
-                const season = ref('25~26赛季');
+                const currentSeason = ref('25~26赛季');
+                const seasonList = ref(['25~26赛季']);
+                const newSeasonName = ref('');
+
+                // ✅ 核心修复：日期升序/降序绝对准确的比较器
+                const sortDateMethod = (a, b) => {
+                    const toNum = (d) => {
+                        if (!d) return 0;
+                        const [y, m, dd] = d.split('.').map(Number);
+                        return (y < 50 ? 2000 + y : 1900 + y) * 10000 + m * 100 + dd;
+                    };
+                    return toNum(a.date) - toNum(b.date);
+                };
                 const initial_balance = ref(0);
                 const records = ref([]);
                 const loading = ref(true);
@@ -223,7 +248,7 @@
                         const { data: sets } = await db.from('settings').select('*').limit(1);
                         if(sets?.length) {
                             club_name.value = sets[0].club_name || club_name.value;
-                            season.value = sets[0].season || season.value;
+                            currentSeason.value = sets[0].season || currentSeason.value;
                             initial_balance.value = sets[0].initial_balance || 0;
                         }
                         
@@ -272,6 +297,14 @@
                     form.value={...r}; 
                     showForm.value=true; 
                 };
+                // 仅保留赛季过滤+搜索过滤，排序交给表格 sort-method 自动处理升降序
+                const filteredRecords = computed(() => {
+                    return records.value.filter(r => 
+                        r.season === currentSeason.value &&
+                        (!search.value || r.detail.includes(search.value) || r.opponent.includes(search.value)) &&
+                        (!filterDate.value || r.date === filterDate.value)
+                    );
+                });
                 
                 // ✅ 修复3：确保写入字段与数据库完全一致
                 const save = async () => {
@@ -286,19 +319,16 @@
                             expense: form.value.expense||0, 
                             opponent: form.value.opponent, 
                             match_id: form.value.match_id,
+                            season: currentSeason.value, // ✅ 自动绑定当前选中赛季
                             created_by: nickname.value
                         };
-                        
                         if(editId.value) {
                             await db.from('records').update(payload).eq('id', editId.value);
                         } else {
                             await db.from('records').insert([payload]);
                         }
                         showForm.value = false;
-                    } catch(e) { 
-                        alert('保存失败: ' + e.message); 
-                        console.error(e); 
-                    }
+                    } catch(e) { alert('保存失败: ' + e.message); console.error(e); }
                     finally { saving.value = false; }
                 };
 
@@ -321,15 +351,17 @@
                 };
 
                 const exportCSV = () => {
-                    let csv = '\uFEFF日期,明细,收入,散客,支出,余额,对手,场次,记录人\n';
+                    const seasonRecords = records.value.filter(r => r.season === currentSeason.value);
+                    let csv = `\uFEFF日期,明细,收入,散客,支出,余额,对手,场次,记录人,赛季\n`;
                     let bal = initial_balance.value;
-                    sorted.value.forEach(r => {
+                    // 导出前先按日期升序排列
+                    seasonRecords.sort(sortDateMethod).forEach(r => {
                         bal += (r.income||0)+(r.guest_income||0)-(r.expense||0);
-                        csv += `${r.date},${r.detail},${r.income||0},${r.guest_income||0},${r.expense||0},${bal.toFixed(2)},${r.opponent||''},${r.match_id||''},${r.created_by||''}\n`;
+                        csv += `${r.date},${r.detail},${r.income||0},${r.guest_income||0},${r.expense||0},${bal.toFixed(2)},${r.opponent||''},${r.match_id||''},${r.created_by||''},${r.season||''}\n`;
                     });
                     const a = document.createElement('a');
                     a.href = encodeURI('data:text/csv;charset=utf-8,'+csv);
-                    a.download = `球队账本_${new Date().toLocaleDateString()}.csv`;
+                    a.download = `${currentSeason.value}_账本_${new Date().toLocaleDateString()}.csv`;
                     a.click();
                 };
 
@@ -341,10 +373,36 @@
                     settingsSub?.unsubscribe();
                 });
 
+                const handleSeasonChange = () => {
+                    // 切换赛季时清空筛选，刷新视图
+                    search.value = ''; filterDate.value = '';
+                };
+                const addSeason = () => {
+                    const name = newSeasonName.value.trim();
+                    if(!name) return;
+                    if(seasonList.value.includes(name)) { alert('该赛季已存在'); return; }
+                    seasonList.value.push(name);
+                    currentSeason.value = name;
+                    newSeasonName.value = '';
+                    // 同步到云端设置（可选，此处仅本地维护列表，刷新不丢失因未接云同步，如需同步可加 db update）
+                    localStorage.setItem('team_seasons', JSON.stringify(seasonList.value));
+                };
+                const removeSeason = (s) => {
+                    if(s === '25~26赛季') { alert('初始赛季不可删除'); return; }
+                    seasonList.value = seasonList.value.filter(x => x !== s);
+                    if(currentSeason.value === s) currentSeason.value = '25~26赛季';
+                    localStorage.setItem('team_seasons', JSON.stringify(seasonList.value));
+                };
+
+                // 初始化加载本地赛季缓存
+                const cachedSeasons = localStorage.getItem('team_seasons');
+                if(cachedSeasons) seasonList.value = JSON.parse(cachedSeasons);
+
                 return { 
                     nickname, tempNick, tempPwd, showLogin, logging, club_name, season, initial_balance, 
                     records, loading, isOnline, search, filterDate, viewList, totalIn, totalOut, balance, calcBalance, 
-                    showForm, showSettings, editId, saving, form, isAdmin,
+                    showForm, showSettings, editId, saving, form, isAdmin,currentSeason, seasonList, newSeasonName, sortDateMethod, 
+                    handleSeasonChange, addSeason, removeSeason,
                     login, logout, openAdd, editRow, save, delRow, saveSettings, exportCSV 
                 };
             }
